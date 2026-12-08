@@ -1,0 +1,11 @@
+{
+  "name": "poteto",
+  "owner": { "name": "bhanupotteri" },
+  "plugins": [
+    {
+      "name": "poteto",
+      "source": "./",
+      "description": "Poteto working mode: playbooks, helper skills, agents and guard hook."
+    }
+  ]
+}

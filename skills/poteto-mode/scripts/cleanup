@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""End-of-run cleanup for the current repo. Dry run unless told otherwise.
+
+  cleanup                   list: worktrees safe to remove, this repo's dev ports and port-forwards
+  cleanup --all             … ports and port-forwards of every repo
+  cleanup --apply           remove worktrees that are merged (or whose remote branch is gone) and clean
+  cleanup --kill-port N     stop whatever listens on port N
+
+A worktree is never removed with uncommitted changes or unpushed commits.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+
+def run(*cmd, cwd=None):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(cmd, 127, "", "")
+
+
+def base_ref():
+    for ref in ("origin/dev", "origin/main", "origin/master"):
+        if run("git", "rev-parse", "-q", "--verify", ref).returncode == 0:
+            return ref
+    return "HEAD"
+
+
+def worktrees():
+    out, cur = [], {}
+    for line in run("git", "worktree", "list", "--porcelain").stdout.splitlines() + [""]:
+        if not line:
+            if cur:
+                out.append(cur)
+            cur = {}
+        else:
+            k, _, v = line.partition(" ")
+            cur[k] = v
+    return out[1:]  # first entry is the main checkout
+
+
+def herdr_workspaces():
+    try:
+        r = run("herdr", "worktree", "list")
+    except FileNotFoundError:
+        return {}
+    if r.returncode:
+        return {}
+    try:
+        items = json.loads(r.stdout)["result"]["worktrees"]
+    except (ValueError, KeyError):
+        return {}
+    return {w["path"]: w.get("open_workspace_id") for w in items if w.get("open_workspace_id")}
+
+
+def assess(wt, base):
+    path, branch = wt["worktree"], wt.get("branch", "").removeprefix("refs/heads/")
+    if not branch:
+        return path, branch, "detached HEAD", False
+    if run("git", "status", "--porcelain", cwd=path).stdout.strip():
+        return path, branch, "uncommitted changes", False
+    track = run("git", "for-each-ref", "--format=%(upstream:track)", f"refs/heads/{branch}").stdout.strip()
+    merged = run("git", "merge-base", "--is-ancestor", branch, base).returncode == 0
+    if merged:
+        return path, branch, f"merged into {base}", True
+    if track == "[gone]":
+        return path, branch, "remote branch gone (PR merged/closed)", True
+    if not run("git", "rev-parse", "-q", "--verify", f"{branch}@{{upstream}}").stdout.strip():
+        return path, branch, "never pushed", False
+    if "ahead" in track:
+        return path, branch, f"unpushed commits {track}", False
+    return path, branch, "open branch", False
+
+
+def listeners():
+    r = run("lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-u", str(os.getuid()))
+    seen = {}
+    for line in r.stdout.splitlines()[1:]:
+        cols = line.split()
+        m = re.search(r":(\d+)$", cols[8]) if len(cols) > 8 else None
+        if m and 3000 <= int(m.group(1)) <= 9999:
+            seen.setdefault(int(m.group(1)), (cols[1], cols[0]))
+    return seen
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--kill-port", type=int)
+    ap.add_argument("--all", action="store_true")
+    a = ap.parse_args()
+
+    if a.kill_port:
+        ports = listeners()
+        if a.kill_port not in ports:
+            sys.exit(f"nothing listens on {a.kill_port}")
+        pid, name = ports[a.kill_port]
+        run("kill", pid)
+        print(f"stopped {name} (pid {pid}) on :{a.kill_port}")
+        return
+
+    run("git", "fetch", "-q", "--prune", "origin")
+    base, herdr, wts = base_ref(), herdr_workspaces(), worktrees()
+    root = run("git", "rev-parse", "--show-toplevel").stdout.strip()
+    common = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    repo = os.path.basename(os.path.dirname(common)) if common else os.path.basename(root)
+    marks = [root, os.path.dirname(common)] + [w["worktree"] for w in wts] + [f"--context {repo}", f"/{repo}/"]
+
+    def ours(cmd):
+        return a.all or any(m and m in cmd for m in marks)
+
+    print(f"worktrees (base {base}):")
+    for wt in wts:
+        path, branch, why, safe = assess(wt, base)
+        tag = "remove" if safe else "keep  "
+        if safe and a.apply:
+            ws = herdr.get(path)
+            r = run("herdr", "worktree", "remove", "--workspace", ws) if ws else run("git", "worktree", "remove", path)
+            tag = "REMOVED" if r.returncode == 0 else f"FAILED ({(r.stderr or r.stdout).strip()[:120]})"
+        print(f"  {tag} {branch or '-'}  {why}  {path}")
+    if a.apply:
+        run("git", "worktree", "prune")
+
+    print("listening dev ports (3000-9999):")
+    for port, (pid, name) in sorted(listeners().items()):
+        cmd = run("ps", "-o", "command=", "-p", pid).stdout.strip()
+        if ours(cmd):
+            print(f"  :{port}  pid {pid}  {cmd[:110] or name}")
+    pf = [l for l in run("pgrep", "-fl", "kubectl.*port-forward").stdout.splitlines() if l and ours(l)]
+    print("port-forwards:" + "".join(f"\n  {l[:120]}" for l in pf) if pf else "port-forwards: none")
+
+
+if __name__ == "__main__":
+    main()

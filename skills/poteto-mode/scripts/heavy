@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# heavy CMD...: run CMD under one machine-wide lock, so e2e and verify runs from parallel
+# agents take turns instead of starving a small box (2 CPUs) of CPU and memory.
+lock=${TMPDIR:-/tmp}/poteto-heavy.lock
+command -v flock >/dev/null || exec "$@"
+exec 9>"$lock"
+if ! flock -n 9; then
+	echo "heavy: waiting for: $(cat "$lock.who" 2>/dev/null)" >&2
+	t=$SECONDS
+	flock 9
+	echo "heavy: waited $((SECONDS - t))s" >&2
+fi
+echo "$(date +%T) $PWD: $*" >"$lock.who"
+exec "$@"

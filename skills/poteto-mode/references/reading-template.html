@@ -1,0 +1,148 @@
+<title>TITLE: two to four words</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;600&display=swap">
+<!--
+  READING TEMPLATE (poteto-mode). For long pages the user reads: lessons, explainers, walkthroughs.
+  Copy this file, keep the <style> block as is, replace the content inside <main>.
+  Published as a claude.ai Artifact (no <html>/<head>/<body>: the publisher adds them).
+
+  Building blocks, all used below:
+    .where line      small grey line: breadcrumb at the top, "Code: file:line" under a section
+    .lead            one-paragraph intro under the h1
+    .toc             numbered contents; each item links to an h2 id, with a grey .sub hint
+    h2 > .step       numbered section heading
+    pre + .c / .k    code or ASCII diagram; .c = grey comment, .k = blue keyword or flag
+    .note            blue box: the key point of a section
+    .note.aside      grey box: a limit, an edge case, a caveat
+    .tbl > table     comparison table; set th widths with style="width:30%"
+    hr + h2          closing summary section
+
+  Writing rules: one column, short sentences, one idea per sentence, real names and real values,
+  every claim tied to file:line. One concept per section. A diagram per flow, built in plain text.
+-->
+<style>
+/* Reading layout: one column, like a technical article.
+   Each section = heading, short text, code or table, then a note.
+   Blue note = the key point. Grey note = a limit or an edge case. */
+:root {
+  --bg: #fbfcfe;
+  --ink: #1a2230;
+  --muted: #566176;
+  --rule: #e2e7ef;
+  --accent: #2557c7;
+  --code-bg: #f1f4f9;
+  --code-ink: #1f2a3c;
+  --comment: #6b778c;
+  --flag: #2557c7;
+  --note-bg: #eaf1ff;
+  --note-edge: #2557c7;
+  --aside-bg: #f3f4f6;
+  --aside-edge: #a3acba;
+  --font-body: "Atkinson Hyperlegible", -apple-system, "Segoe UI", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12161d; --ink: #e6eaf1; --muted: #a3adbd; --rule: #262d39; --accent: #7fa7ff;
+    --code-bg: #1a202a; --code-ink: #dfe5ee; --comment: #8d98aa; --flag: #8fb2ff;
+    --note-bg: #17233b; --note-edge: #7fa7ff; --aside-bg: #1b1f27; --aside-edge: #5b6575;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12161d; --ink: #e6eaf1; --muted: #a3adbd; --rule: #262d39; --accent: #7fa7ff;
+  --code-bg: #1a202a; --code-ink: #dfe5ee; --comment: #8d98aa; --flag: #8fb2ff;
+  --note-bg: #17233b; --note-edge: #7fa7ff; --aside-bg: #1b1f27; --aside-edge: #5b6575;
+  color-scheme: dark;
+}
+body { background: var(--bg); color: var(--ink); font: 18px/1.7 var(--font-body); }
+main {
+  max-width: 760px; margin: 0 auto; padding-block: 48px 96px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 18px;
+}
+main > * { min-width: 0; }
+h1 { font-size: clamp(30px, 6vw, 42px); line-height: 1.15; margin: 0; text-wrap: balance; }
+h2 { font-size: 26px; line-height: 1.25; margin: 40px 0 0; text-wrap: balance; }
+h3 { font-size: 19px; margin: 12px 0 0; }
+p, ul, ol { margin: 0; }
+ul, ol { padding-left: 1.3em; display: grid; gap: 6px; }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lead { font-size: 20px; color: var(--muted); }
+.step { color: var(--accent); font-weight: 700; margin-right: 8px; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 24px 0 0; width: 100%; }
+:not(pre) > code { font: 0.86em var(--font-mono); background: var(--code-bg); padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; }
+pre { margin: 0; padding: 16px 18px; overflow-x: auto; background: var(--code-bg); color: var(--code-ink); border-radius: 10px; font: 14.5px/1.65 var(--font-mono); }
+pre .c { color: var(--comment); }
+pre .k { color: var(--flag); font-weight: 600; }
+.where { font-size: 15px; color: var(--muted); }
+.where code { font-size: 13.5px; }
+.note { border-left: 4px solid var(--note-edge); background: var(--note-bg); border-radius: 0 10px 10px 0; padding: 14px 18px; display: grid; gap: 8px; }
+.note.aside { border-left-color: var(--aside-edge); background: var(--aside-bg); }
+.note .label { font-weight: 700; font-size: 15px; letter-spacing: 0.02em; }
+.toc { border: 1px solid var(--rule); border-radius: 10px; padding: 18px 22px; }
+.toc ol { gap: 4px; }
+.toc a { text-decoration: none; }
+.toc a:hover { text-decoration: underline; }
+.toc .sub { color: var(--muted); font-size: 15px; }
+.tbl { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 16px; line-height: 1.5; table-layout: fixed; }
+th, td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--rule); vertical-align: top; overflow-wrap: anywhere; }
+th { font-size: 14px; color: var(--muted); font-weight: 700; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+</style>
+
+<main>
+
+<!-- INTRO -->
+<p class="where">PROJECT · <code>package/</code> · Lesson N</p>
+<h1>HEADLINE</h1>
+<p class="lead">One paragraph: what this page covers and what the reader will understand after it.</p>
+<p>The running example used on every section: a real request, a real id, a real value.</p>
+
+<nav class="toc" aria-label="Sections">
+  <ol>
+    <li><a href="#one">First section</a> <span class="sub">· file.go</span></li>
+    <li><a href="#two">Second section</a> <span class="sub">· other.go</span></li>
+  </ol>
+</nav>
+
+<!-- SECTION -->
+<h2 id="one"><span class="step">1</span>First section</h2>
+<p>Plain definition first. Then how it shows up in this code.</p>
+<pre><span class="c">// a comment</span>
+call(<span class="k">--flag</span>) → next step   <span class="c">what happens here</span></pre>
+<ul>
+  <li>One rule per bullet.</li>
+</ul>
+<div class="note">
+  <span class="label">Key point</span>
+  <p>The one thing to remember from this section.</p>
+</div>
+<p class="where">Code: <code>path/file.go:42</code> Function</p>
+
+<!-- SECTION WITH TABLE AND ASIDE -->
+<h2 id="two"><span class="step">2</span>Second section</h2>
+<div class="tbl">
+<table>
+  <thead><tr><th style="width:30%">Case</th><th>What happens</th></tr></thead>
+  <tbody>
+    <tr><td>A</td><td>…</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="note aside">
+  <span class="label">Edge case</span>
+  <p>A limit or caveat.</p>
+</div>
+
+<hr>
+
+<!-- SUMMARY -->
+<h2>The whole picture</h2>
+<pre>one ASCII diagram that ties the sections together</pre>
+
+</main>

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -u
+
+run="${1:-}"
+n="${2:-}"
+n="${n#[Tt]}"
+[ -z "$run" ] || [ -z "$n" ] && { echo "usage: brief <run> <n>" >&2; exit 1; }
+
+run_file=""
+top=$(git rev-parse --show-toplevel 2>/dev/null)
+[ -n "$top" ] && [ -f "$HOME/.claude/runs/$(basename "$top")/$run.md" ] && run_file="$HOME/.claude/runs/$(basename "$top")/$run.md"
+if [ -z "$run_file" ]; then
+    for f in "$HOME"/.claude/runs/*/"$run".md; do
+        [ -f "$f" ] && { run_file="$f"; break; }
+    done
+fi
+[ -z "$run_file" ] && { echo "run file not found: $run" >&2; exit 1; }
+
+tickets_file="${run_file%.md}-tickets.md"
+[ ! -f "$tickets_file" ] && { echo "tickets file not found: $tickets_file" >&2; exit 1; }
+
+ticket_line=$(awk -v n="$n" '
+    /^##[[:space:]]+Tickets/ { f=1; next }
+    /^##[[:space:]]/ { f=0 }
+    f && $0 ~ "[[:space:]]T" n "[[:space:]]" { print; exit }
+' "$run_file")
+
+if [ -z "$ticket_line" ] || ! grep -q -E "^##[[:space:]]+$n\." "$tickets_file"; then
+    echo "ticket not found: $n" >&2
+    exit 1
+fi
+
+# 1. Rules section verbatim
+awk '/^##[[:space:]]+Rules/{f=1} f{if(/^##[[:space:]]/ && !/^##[[:space:]]+Rules/) exit; print}' "$run_file"
+
+# 2. Ticket line from Tickets
+printf '%s\n' "$ticket_line"
+
+# 3. Ticket section from tickets file
+awk -v n="$n" '$0 ~ "^##[[:space:]]+" n "\\." { f=1 } f { if ($0 ~ /^##[[:space:]]/ && $0 !~ ("^##[[:space:]]+" n "\\.")) exit; print }' "$tickets_file"
+
+# 4. Matching lines from Decisions and Notes
+awk '/^##[[:space:]]+(Decisions|Notes)/{f=1; next} /^##[[:space:]]/{f=0} f' "$run_file" | grep -E -i "\b(T$n|ticket $n)\b" || true

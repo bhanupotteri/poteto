@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Pre-ship facts about the current branch vs its base. Numbers, not opinions.
+
+  preflight [--base REF] [--check "make lint test"]
+
+Reports diff size, new files, added comment lines, new interfaces/types/funcs,
+internal plan ids in added lines, AI attribution in branch commits, uncommitted
+files, then runs --check. Exit 1 on internal ids, attribution, or a failed check.
+"""
+import argparse
+import re
+import subprocess
+import sys
+
+COMMENT = {
+    ".go": r"//", ".ts": r"//", ".tsx": r"//", ".js": r"//", ".jsx": r"//", ".py": r"#",
+    ".sh": r"#", ".yaml": r"#", ".yml": r"#", ".sql": r"--", ".tf": r"#|//", ".rs": r"//",
+}
+INTERNAL_ID = re.compile(r"\b([BGQ]\d{1,2}(\.\d+)?|gap[-\s]?\d+|slice[-\s]?\d+|ticket[-\s]?#?\d+|(plane|lane)\s+[A-Z])\b")
+ATTRIBUTION = re.compile(r"co-authored-by:\s*claude|generated with \[?claude|claude-session:|noreply@anthropic\.com", re.I)
+NEW_SHAPE = re.compile(r"^\s*(type\s+\w+\s+(interface|struct)|func\s|export\s+(interface|type|class|function)|class\s|def\s)")
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True).stdout
+
+
+def default_base():
+    for ref in ("origin/dev", "origin/main", "origin/master"):
+        if subprocess.run(["git", "rev-parse", "-q", "--verify", ref], capture_output=True).returncode == 0:
+            return ref
+    sys.exit("no origin/dev|main|master; pass --base")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base")
+    ap.add_argument("--check")
+    a = ap.parse_args()
+    base = a.base or default_base()
+    mb = git("merge-base", base, "HEAD").strip()
+    branch = git("branch", "--show-current").strip()
+    fail = False
+
+    numstat = [l.split("\t") for l in git("diff", "--numstat", mb).splitlines() if l]
+    added = sum(int(x) for x, _, _ in numstat if x.isdigit())
+    removed = sum(int(y) for _, y, _ in numstat if y.isdigit())
+    new_files = [l[2:] for l in git("diff", "--name-status", "--diff-filter=A", mb).splitlines()]
+    print(f"branch {branch} vs {base} ({mb[:8]})")
+    print(f"diff: {len(numstat)} files, +{added} -{removed} (net {added - removed:+d}), {len(new_files)} new file(s)")
+    for f in new_files:
+        print(f"  new: {f.split(chr(9))[-1]}")
+
+    comments, shapes, ids = [], [], []
+    path = None
+    for line in git("diff", "-U0", mb).splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+            continue
+        if not path or not line.startswith("+") or line.startswith("+++"):
+            continue
+        text = line[1:]
+        ext = "." + path.rsplit(".", 1)[-1] if "." in path else ""
+        mark = COMMENT.get(ext)
+        if mark and re.match(rf"\s*({mark})", text):
+            comments.append(f"{path}: {text.strip()[:100]}")
+        if NEW_SHAPE.match(text):
+            shapes.append(f"{path}: {text.strip()[:100]}")
+        if (m := INTERNAL_ID.search(text)):
+            ids.append(f"{path}: '{m.group(0)}' in {text.strip()[:80]}")
+
+    print(f"added comment lines: {len(comments)}")
+    for c in comments[:15]:
+        print(f"  {c}")
+    if len(comments) > 15:
+        print(f"  … {len(comments) - 15} more")
+    print(f"new types/funcs/classes: {len(shapes)}")
+    for s in shapes[:15]:
+        print(f"  {s}")
+    if ids:
+        fail = True
+        print(f"FAIL internal ids in added lines: {len(ids)}")
+        for i in ids[:15]:
+            print(f"  {i}")
+
+    attributed = [c[:8] for c in git("rev-list", f"{mb}..HEAD").split()
+                  if ATTRIBUTION.search(git("log", "-1", "--format=%B", c))]
+    if attributed:
+        fail = True
+        print(f"FAIL AI attribution in commits: {', '.join(attributed)}")
+
+    dirty = git("status", "--porcelain").splitlines()
+    print(f"uncommitted: {len(dirty)}" + "".join(f"\n  {d}" for d in dirty[:10]))
+
+    if a.check:
+        print(f"check: {a.check}")
+        r = subprocess.run(a.check, shell=True, capture_output=True, text=True)
+        print("  ok" if r.returncode == 0 else "FAIL check\n" + (r.stdout + r.stderr)[-2000:])
+        fail |= r.returncode != 0
+
+    print("PREFLIGHT " + ("FAILED" if fail else "OK"))
+    sys.exit(1 if fail else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Repo checks as one plain command, so a worktree agent never needs a long && chain.
+#
+#   check          the parts changed vs the base branch (committed, uncommitted, untracked)
+#   check --all    every part
+#
+# Go (go.mod): gofmt, go vet, go test. Each folder with a package.json (root or one level
+# down): npm ci when node_modules is missing or older than the lockfile, then its typecheck,
+# lint, test and build scripts. One PASS/FAIL line per step; a FAIL prints its last 30 lines.
+# Exit 1 on any FAIL.
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 2
+all=0
+[ "${1:-}" = --all ] && all=1
+
+base=
+for r in origin/dev origin/main origin/master; do
+	git rev-parse -q --verify "$r" >/dev/null && { base=$(git merge-base HEAD "$r"); break; }
+done
+changed=$({ [ -n "$base" ] && git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
+touched() { [ "$all" = 1 ] || [ -z "$base" ] || grep -qE "$1" <<<"$changed"; }
+
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+failed=0
+step() {
+	local name=$1 t=$SECONDS
+	shift
+	if "$@" >"$log" 2>&1; then
+		echo "PASS $name ($((SECONDS - t))s)"
+	else
+		echo "FAIL $name ($((SECONDS - t))s)"
+		tail -30 "$log"
+		failed=1
+	fi
+}
+gofmt_clean() {
+	local out
+	out=$(git ls-files -z -co --exclude-standard '*.go' | xargs -0 -r gofmt -l)
+	[ -z "$out" ] || { echo "$out"; return 1; }
+}
+has_script() { node -e "process.exit(require('./$1/package.json').scripts?.['$2'] ? 0 : 1)"; }
+
+if [ -f go.mod ] && touched '\.go$|^go\.(mod|sum)$'; then
+	step gofmt gofmt_clean
+	step "go vet" go vet ./...
+	step "go test" go test ./...
+fi
+
+for pj in package.json */package.json; do
+	[ -f "$pj" ] || continue
+	d=$(dirname "$pj")
+	if [ "$d" = . ]; then touched '.' || continue; else touched "^$d/" || continue; fi
+	if [ -f "$d/package-lock.json" ] && { [ ! -d "$d/node_modules" ] || [ "$d/package-lock.json" -nt "$d/node_modules/.package-lock.json" ]; }; then
+		step "$d npm ci" npm --prefix "$d" ci --no-audit --no-fund
+	fi
+	for s in typecheck lint test build; do
+		has_script "$d" "$s" && step "$d $s" npm --prefix "$d" run -s "$s"
+	done
+done
+
+[ -n "$base" ] || echo "note: no origin/dev|main|master, so every part ran"
+exit "$failed"

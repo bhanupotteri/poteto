@@ -1,0 +1,6 @@
+.DS_Store
+*.token
+*.tokens
+.env*
+__pycache__/
+node_modules/

@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Run tracking: one markdown file per run at ~/.claude/runs/<repo>/<run>.md.
+
+The only writer of run files. Every write stamps the run with the calling Claude
+session ($CLAUDE_CODE_SESSION_ID), so the last writer owns it. Commands act on
+--run NAME, else this session's run, else the most recently updated active run.
+
+  start NAME --mode auto|guided|handoff [--goal TEXT]
+  add "T1 title" ["T2 title" ...]        tickets; id is the first word if it looks like T1/#12, else auto
+  doing ID | done ID | block ID REASON | unblock ID
+  remove ID                               drop a ticket added by mistake
+  rule TEXT | decide TEXT | note TEXT     append to Rules / Decisions / Notes
+  rule-replace PATTERN TEXT              drop every rule matching PATTERN (regex, any case), append TEXT
+  goal TEXT | now TEXT                    replace Goal / Now
+  checkpoint --now TEXT [--note TEXT]     Now + note + log, for handoff
+  attach                                  take ownership (first step of a resumed session)
+  show | path | list [--all]               --all adds archived runs, with the name reopen takes
+  line [--session ID]                     status-line text: the run this session owns, if any
+  poll --session ID [--since N]           JSON for the runs mod: own run file + events after line N
+  aside-log                               append {"q","a"} JSON from stdin to <repo>/asides.md
+  finish                                  mark done and archive (only when the whole run is done)
+  archive | prune                         prune deletes archived runs older than 30 days
+  reopen NAME                             bring an archived run back as active
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(os.environ.get("RUNS_DIR", Path.home() / ".claude" / "runs"))
+EVENTS = ROOT / ".events.jsonl"
+SECTIONS = ["Goal", "Rules", "Decisions", "Tickets", "Now", "Notes", "Log"]
+MARK = {"todo": " ", "doing": ">", "done": "x", "blocked": "!"}
+STALE_DAYS, PRUNE_DAYS = 7, 30
+
+
+def now():
+    return dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def repo_name(cwd):
+    try:
+        common = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, timeout=3).stdout.strip()
+    except Exception:
+        common = ""
+    if common:
+        return Path(common).parent.name  # worktrees share the main repo's name
+    return Path(cwd).name
+
+
+def slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "run"
+
+
+class Run:
+    def __init__(self, path):
+        self.path = path
+        text = path.read_text()
+        head, *rest = re.split(r"^## ", text, flags=re.M)
+        self.title = head.splitlines()[0].lstrip("# ").strip()
+        self.meta = dict(re.findall(r"(\w+): ([^·\n]+?)\s*(?:·|$)", head.splitlines()[1] if len(head.splitlines()) > 1 else ""))
+        self.sec = {s: [] for s in SECTIONS}
+        for block in rest:
+            name, _, body = block.partition("\n")
+            self.sec[name.strip()] = [l for l in body.strip("\n").splitlines() if l.strip()]
+
+    @classmethod
+    def create(cls, path, title, mode, goal):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        t = now()
+        body = f"# {title}\nmode: {mode} · status: active · started: {t} · updated: {t}\n"
+        for s in SECTIONS:
+            body += f"\n## {s}\n" + (f"{goal}\n" if s == "Goal" and goal else "")
+        path.write_text(body)
+        return cls(path)
+
+    def save(self):
+        self.meta["updated"] = now()
+        if os.environ.get("CLAUDE_CODE_SESSION_ID"):
+            self.meta["session"] = os.environ["CLAUDE_CODE_SESSION_ID"]
+        out = f"# {self.title}\n" + " · ".join(f"{k}: {v}" for k, v in self.meta.items()) + "\n"
+        for s in SECTIONS:
+            out += f"\n## {s}\n" + "".join(l + "\n" for l in self.sec.get(s, []))
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(out)
+        tmp.replace(self.path)
+
+    def tickets(self):
+        out = []
+        for i, l in enumerate(self.sec["Tickets"]):
+            m = re.match(r"- \[(.)\] (\S+) ?(.*)", l)
+            if m:
+                state = next(k for k, v in MARK.items() if v == m.group(1))
+                out.append((i, state, m.group(2), m.group(3)))
+        return out
+
+    def set_ticket(self, tid, state, reason=None):
+        for i, _, t, rest in self.tickets():
+            if t.lower() == tid.lower():
+                rest = re.sub(r" — blocked: .*$", "", rest)
+                if reason:
+                    rest += f" — blocked: {reason}"
+                self.sec["Tickets"][i] = f"- [{MARK[state]}] {t} {rest}".rstrip()
+                return t
+        sys.exit(f"no ticket {tid} in {self.path.name}")
+
+    def log(self, msg):
+        self.sec["Log"].append(f"- {now()} {msg}")
+
+    def summary(self):
+        ts = self.tickets()
+        done = sum(1 for t in ts if t[1] == "done")
+        doing = next((t[2] for t in ts if t[1] == "doing"), None)
+        blocked = sum(1 for t in ts if t[1] == "blocked")
+        parts = [f"▶ {self.path.stem}"]
+        if ts:
+            parts[0] += f" {done}/{len(ts)}"
+        if doing:
+            parts.append(f"now {doing}")
+        if blocked:
+            parts.append(f"{blocked} blocked")
+        return " · ".join(parts)
+
+
+def event(run, kind, detail=""):
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with EVENTS.open("a") as f:
+        f.write(json.dumps({"ts": now(), "repo": run.path.parent.name, "run": run.path.stem,
+                            "kind": kind, "detail": detail}) + "\n")
+
+
+def active_runs(repo_dir):
+    runs = [Run(p) for p in repo_dir.glob("*.md") if not p.name.endswith(("-tickets.md", "asides.md"))]
+    return sorted([r for r in runs if r.meta.get("status") == "active"],
+                  key=lambda r: r.path.stat().st_mtime, reverse=True)
+
+
+def pick(args, repo_dir):
+    if args.run:
+        p = repo_dir / f"{args.run}.md"
+        if not p.exists():
+            sys.exit(f"no run {args.run} in {repo_dir}")
+        return Run(p)
+    runs = active_runs(repo_dir)
+    if not runs:
+        sys.exit(f"no active run in {repo_dir}; start one first")
+    sid = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    mine = [r for r in runs if r.meta.get("session") == sid]
+    if args.session and not mine:
+        sys.exit(f"no run owned by session {args.session}")
+    return (mine or runs)[0]
+
+
+def prune():
+    cutoff = dt.datetime.now().timestamp() - PRUNE_DAYS * 86400
+    for p in ROOT.glob("*/archive/*"):
+        if p.is_file() and p.stat().st_mtime < cutoff:
+            p.unlink()
+
+
+def archive(run):
+    dest = run.path.parent / "archive" / run.path.name
+    dest.parent.mkdir(exist_ok=True)
+    for suffix in ("-tickets.md", "-walkthrough.html"):  # files that travel with their run
+        extra = run.path.with_name(run.path.stem + suffix)
+        if extra.exists():
+            extra.replace(dest.parent / extra.name)
+    run.path.replace(dest)
+    return dest
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run")
+    ap.add_argument("--cwd", default=os.getcwd())
+    ap.add_argument("cmd")
+    ap.add_argument("rest", nargs="*")
+    ap.add_argument("--mode", choices=["auto", "guided", "handoff"])
+    ap.add_argument("--goal")
+    ap.add_argument("--now", dest="now_text")
+    ap.add_argument("--note")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--session")
+    ap.add_argument("--since", type=int, default=0)
+    a = ap.parse_intermixed_args()
+    repo_dir = ROOT / repo_name(a.cwd)
+
+    if a.cmd == "start":
+        if not a.rest or not a.mode:
+            sys.exit("usage: start NAME --mode auto|guided|handoff [--goal TEXT]")
+        p = repo_dir / f"{slug(a.rest[0])}.md"
+        if p.exists():
+            sys.exit(f"run exists: {p}")
+        prune()
+        r = Run.create(p, a.rest[0], a.mode, a.goal)
+        r.log("start")
+        r.save()
+        event(r, "start")
+        print(p)
+        return
+    if a.cmd == "line":
+        sid = a.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+        mine = [r for r in active_runs(repo_dir) if r.meta.get("session") == sid] if sid and repo_dir.exists() else []
+        if mine:
+            print(mine[0].summary())
+        return
+    if a.cmd == "list":
+        cutoff = dt.datetime.now().timestamp() - STALE_DAYS * 86400
+        paths = sorted(ROOT.glob("*/*.md")) + (sorted(ROOT.glob("*/archive/*.md")) if a.all else [])
+        for p in paths:
+            if p.name.endswith(("-tickets.md", "asides.md")):
+                continue
+            r = Run(p)
+            archived = p.parent.name == "archive"
+            if r.meta.get("status") != "active" and not a.all:
+                continue
+            tag = "  archived (reopen " + p.stem + ")" if archived else (" stale?" if p.stat().st_mtime < cutoff else "")
+            repo = p.parent.parent.name if archived else p.parent.name
+            print(f"{repo}/{p.stem}  [{r.meta.get('mode')}]  {r.summary()}  updated {r.meta.get('updated')}{tag}")
+        return
+    if a.cmd == "poll":
+        sid = a.session or ""
+        mine = [r for r in active_runs(repo_dir) if r.meta.get("session") == sid] if sid and repo_dir.exists() else []
+        run = mine[0] if mine else None
+        lines = EVENTS.read_text().splitlines() if EVENTS.exists() else []
+        events = []
+        if run:
+            for l in lines[a.since:]:
+                try:
+                    ev = json.loads(l)
+                except ValueError:
+                    continue
+                if ev.get("run") == run.path.stem and ev.get("repo") == repo_dir.name:
+                    events.append(ev)
+        print(json.dumps({"run": run.path.stem if run else None, "summary": run.summary() if run else None,
+                          "file": run.path.read_text() if run else None, "events": events, "count": len(lines)}))
+        return
+    if a.cmd == "aside-log":
+        qa = json.load(sys.stdin)
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        with (repo_dir / "asides.md").open("a") as f:
+            f.write(f"\n## {now()} — {qa['q'].strip()}\n\n{qa['a'].strip()}\n")
+        return
+    if a.cmd == "prune":
+        prune()
+        return
+    if a.cmd == "reopen":
+        src = repo_dir / "archive" / f"{a.rest[0]}.md"
+        if not src.exists():
+            sys.exit(f"no archived run {a.rest[0]} in {repo_dir}/archive")
+        for suffix in (".md", "-tickets.md", "-walkthrough.html"):
+            f = src.with_name(a.rest[0] + suffix)
+            if f.exists():
+                f.replace(repo_dir / f.name)
+        r = Run(repo_dir / f"{a.rest[0]}.md")
+        r.meta["status"] = "active"
+        r.log("reopen")
+        r.save()
+        print(r.summary())
+        return
+
+    r = pick(a, repo_dir)
+    text = " ".join(a.rest[1:] if a.cmd == "block" else a.rest)
+    if a.cmd == "add":
+        for title in a.rest:
+            words = title.split()
+            if not words or (re.fullmatch(r"(T\d+[\w.]*|#\d*)", words[0], re.I) and len(words) < 2):
+                sys.exit(f"refused ticket {title!r}: it needs a title")
+            if not re.fullmatch(r"(T\d+[\w.]*|#\d+)", title.split()[0], re.I):
+                n = max([int(m.group(1)) for *_, t, _ in r.tickets() if (m := re.fullmatch(r"T(\d+)", t, re.I))] or [0])
+                title = f"T{n + 1} {title}"
+            r.sec["Tickets"].append(f"- [ ] {title}")
+    elif a.cmd == "remove":
+        t = r.set_ticket(a.rest[0], "todo")
+        r.sec["Tickets"] = [l for l in r.sec["Tickets"] if not re.match(rf"- \[.\] {re.escape(t)}( |$)", l)]
+        r.log(f"removed {t}")
+    elif a.cmd in ("doing", "done", "unblock"):
+        t = r.set_ticket(a.rest[0], "todo" if a.cmd == "unblock" else a.cmd)
+        r.log(f"{a.cmd} {t}")
+        if a.cmd == "done":
+            event(r, "done", t)
+    elif a.cmd == "block":
+        t = r.set_ticket(a.rest[0], "blocked", text or "needs you")
+        r.log(f"blocked {t}: {text}")
+        event(r, "blocked", f"{t}: {text}")
+    elif a.cmd == "rule-replace":
+        pat = re.compile(a.rest[0], re.I)
+        old = [l for l in r.sec["Rules"] if l.startswith("- ") and pat.search(l)]
+        if not old:
+            sys.exit(f"no rule matches {a.rest[0]!r}")
+        r.sec["Rules"] = [l for l in r.sec["Rules"] if l not in old] + ["- " + " ".join(a.rest[1:])]
+        r.log(f"replaced {len(old)} rule(s) matching {a.rest[0]!r}")
+    elif a.cmd in ("rule", "decide", "note"):
+        r.sec[{"rule": "Rules", "decide": "Decisions", "note": "Notes"}[a.cmd]].append(f"- {text}")
+        if a.cmd == "decide":
+            event(r, "decided", text)
+    elif a.cmd == "attach":
+        r.log("attach")
+    elif a.cmd == "goal":
+        r.sec["Goal"] = [text]
+    elif a.cmd == "now":
+        r.sec["Now"] = [text]
+    elif a.cmd == "checkpoint":
+        if a.now_text:
+            r.sec["Now"] = [a.now_text]
+        if a.note:
+            r.sec["Notes"].append(f"- {a.note}")
+        r.log("checkpoint")
+    elif a.cmd in ("show", "path"):
+        print(r.path.read_text() if a.cmd == "show" else r.path)
+        return
+    elif a.cmd in ("finish", "archive"):
+        if a.cmd == "finish":
+            r.meta["status"] = "done"
+            r.log("finish")
+            event(r, "finished", r.summary())
+        r.save()
+        print(archive(r))
+        prune()
+        return
+    else:
+        sys.exit(f"unknown command {a.cmd}\n{__doc__}")
+    r.save()
+    print(r.summary())
+
+
+if __name__ == "__main__":
+    main()
