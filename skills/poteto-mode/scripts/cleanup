@@ -3,10 +3,12 @@
 
   cleanup                   list: worktrees safe to remove, this repo's dev ports and port-forwards
   cleanup --all             … ports and port-forwards of every repo
-  cleanup --apply           remove worktrees that are merged (or whose remote branch is gone) and clean
+  cleanup --apply           remove safe worktrees: merged or remote-gone ones, and finished Claude agent ones
   cleanup --kill-port N     stop whatever listens on port N
 
-A worktree is never removed with uncommitted changes or unpushed commits.
+A worktree is never removed with uncommitted changes or while locked. A Claude agent worktree
+(.claude/worktrees/agent-*) is also removed when clean and its HEAD is on a branch; the branch is kept.
+Ignored files in a removed worktree (.env, local data) are deleted with it.
 """
 import argparse
 import json
@@ -59,16 +61,23 @@ def herdr_workspaces():
 
 def assess(wt, base):
     path, branch = wt["worktree"], wt.get("branch", "").removeprefix("refs/heads/")
-    if not branch:
-        return path, branch, "detached HEAD", False
+    agent = "/.claude/worktrees/agent-" in path
+    if "locked" in wt:
+        return path, branch, "locked", False
     if run("git", "status", "--porcelain", cwd=path).stdout.strip():
         return path, branch, "uncommitted changes", False
+    if not branch:
+        if agent and run("git", "for-each-ref", "--contains", wt["HEAD"], "refs/heads", "refs/remotes").stdout.strip():
+            return path, branch, "clean, HEAD on a branch", True
+        return path, branch, "detached HEAD", False
     track = run("git", "for-each-ref", "--format=%(upstream:track)", f"refs/heads/{branch}").stdout.strip()
     merged = run("git", "merge-base", "--is-ancestor", branch, base).returncode == 0
     if merged:
         return path, branch, f"merged into {base}", True
     if track == "[gone]":
         return path, branch, "remote branch gone (PR merged/closed)", True
+    if agent:
+        return path, branch, f"clean, branch {branch} kept", True
     if not run("git", "rev-parse", "-q", "--verify", f"{branch}@{{upstream}}").stdout.strip():
         return path, branch, "never pushed", False
     if "ahead" in track:

@@ -21,7 +21,7 @@
    - A proof table: check, what showed it, test name.
    - How to try it by hand, and what was left out.
    After the review fix round and the verify, refresh the commit shas, the line refs and the proof rows (add cluster evidence). Run `$S/change-pages <dir>`, check one page with headless Chrome (`"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/p.png --window-size=1100,1500 file://<dir>/<n>.html`) and look at it, then `open <dir>/index.html`. In a cloud session skip the screenshot and `open`; name the page paths in the report. Only this playbook, only auto mode.
-10. Stop all background agents, `$S/cleanup`. No push: tell the user `ship.md` is next.
+10. Stop all background agents, `$S/cleanup --apply`. No push: tell the user `ship.md` is next.
 
 ## guided
 4. One ticket. jelly-fish gh issue → follow `<repo>/.claude/skills/start-issue/SKILL.md` step by step (it is user-invoked only, so read it; it plans, stops for OK and builds test-first). Otherwise: write the plan (seams, files, the check), stop for OK.

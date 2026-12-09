@@ -88,7 +88,7 @@ These come from the user's own corrections. Every playbook follows them.
 - Pass the model explicitly on every Agent call. Brief agents with file paths, the ticket, the run file path and its Rules, and the success check, not pasted context.
 - At most 3 coding agents at once, each in its own worktree (`isolation: "worktree"`), ordered by the dependency graph.
 - You own their output. Read every diff yourself and write your own summary. A follow-up or fix round goes to a fresh agent with the full brief.
-- At the end, stop every background agent you started, remove their test leftovers (see Safety), and run `$S/cleanup`. Don't stop services or port-forwards the next ticket still needs.
+- At the end, stop every background agent you started, remove their test leftovers (see Safety), and run `$S/cleanup --apply`. Don't stop services or port-forwards the next ticket still needs.
 
 **After anything ships**
 - After a push, merge or promotion, watch the deploy in the background yourself (GitHub: `gh run watch`; a work kit may give its own watcher). Don't wait to be asked. Report when it exits.
@@ -99,7 +99,7 @@ These come from the user's own corrections. Every playbook follows them.
 |---|---|
 | `run-status` | the run file: start, add, remove, doing, done, block, rule, decide, note, goal, now, checkpoint, attach, show, list, finish, reopen |
 | `preflight [--check CMD]` | diff numbers before ship or review: size, new files, comments, new types, ids, attribution |
-| `cleanup [--apply]` | merged worktrees, this repo's ports and port-forwards |
+| `cleanup [--apply]` | list, or with `--apply` remove, merged worktrees and clean unlocked agent worktrees (branch kept); this repo's ports and port-forwards |
 | `change-pages <dir>` | one styled HTML page per ticket plus an index, from `<dir>/meta.py` and `<dir>/pages/<n>.py` |
 
 ## Skills and agents this mode calls
