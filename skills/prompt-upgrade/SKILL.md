@@ -30,8 +30,8 @@ request names it.
 1. **Keep the ask.** Keep every constraint the user gave. Add no requirement they did not imply.
 2. **No invented specifics.** Name only paths, commands and tests found in the request or a named
    file. Anything else becomes an instruction to find it and print it before relying on it.
-3. **Precise terms, only to kill ambiguity.** Replace a vague word with a precise term only when the
-   vague word has two readings. At most 3 new terms.
+3. **Upgrade vocabulary.** Replace vague phrasing with precise engineering terms (systems, compilers,
+   SRE, testing/evals) that remove ambiguity. At most 3 new terms.
 4. **Block the shortcuts.** Name the 2–3 easiest ways to fake done on this task (skip, retry or
    weaken a test; edit the test instead of the code; claim without running; "probably" findings) and
    forbid each one.
