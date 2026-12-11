@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Claude Code hook: append one friction line to telemetry.jsonl for PostToolUse,
+PostToolUseFailure, Interrupt and Stop. Always exits 0.
+
+Log dir: $HARNESS_LOG_DIR, else ~/.claude/friction/<repo>/ (repo = the main checkout's name).
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import traceback
+from datetime import datetime, timezone
+
+TOOL_EVENTS = ("PostToolUse", "PostToolUseFailure")
+EVENTS = (*TOOL_EVENTS, "Interrupt", "Stop")
+FILE_TOOLS = ("Read", "Edit", "Write", "NotebookEdit")
+TARGET_MAX = 200
+ERROR_MAX = 2048
+
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+SECRETS = [
+    (re.compile(r"-----BEGIN [A-Z ]+-----.*?(?:-----END [A-Z ]+-----|$)", re.S), "[redacted]"),
+    (re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"), "[redacted]"),
+    (re.compile(r"(?i)(\bBearer\s+)[^\s\"']+"), r"\1[redacted]"),
+    (
+        re.compile(
+            r"(?i)([\w-]*(?:key|token|password|secret)[\w-]*(?:\"\s*:|\s*=)\s*)"
+            r"(\"[^\"]*\"|'[^']*'|[^\s\"',}&]+)"
+        ),
+        r"\1[redacted]",
+    ),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{10,}"), "[redacted]"),
+    (re.compile(r"\b(?:gh[po]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})"), "[redacted]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[redacted]"),
+]
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def redact(text):
+    text = ANSI.sub("", text)
+    for pattern, repl in SECRETS:
+        text = pattern.sub(repl, text)
+    return text
+
+
+def mentions_reef(text):
+    return re.search(r"~/\.reef|/\.reef(?![\w-])", text) is not None
+
+
+def clean(text, limit):
+    return "[reef]" if mentions_reef(text) else redact(text)[:limit]
+
+
+def log_dir(cwd):
+    if os.environ.get("HARNESS_LOG_DIR"):
+        return os.environ["HARNESS_LOG_DIR"]
+    name = os.path.basename(os.path.abspath(cwd))
+    try:
+        common = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        ).stdout.strip()
+        if common:
+            name = os.path.basename(os.path.dirname(common))
+    except Exception:
+        pass
+    return os.path.join(os.path.expanduser("~"), ".claude", "friction", name)
+
+
+def target_of(tool, tool_input):
+    if tool == "Bash":
+        return " ".join(str(tool_input.get("command", "")).split())
+    path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if tool in FILE_TOOLS and path:
+        return str(path)
+    return json.dumps(tool_input, sort_keys=True, separators=(",", ":"))
+
+
+def exit_of(event, error):
+    if event == "PostToolUse":
+        return 0
+    if event == "PostToolUseFailure":
+        m = re.match(r"Exit code (\d+)", error)
+        return int(m.group(1)) if m else 1
+    return None
+
+
+def count_retries(logdir, session_id, key, failed):
+    os.makedirs(os.path.join(logdir, "sessions"), exist_ok=True)
+    safe = re.sub(r"[^\w.-]", "_", session_id)
+    with open(os.path.join(logdir, "sessions", safe + ".json"), "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        state = json.loads(f.read() or "{}")
+        before = state.get(key, 0)
+        if failed:
+            state[key] = before + 1
+            f.seek(0)
+            f.truncate()
+            f.write(json.dumps(state))
+        return before
+
+
+def record(payload):
+    event = payload["hook_event_name"]
+    if event not in EVENTS:
+        return None
+    session_id = payload["session_id"]
+    logdir = log_dir(payload.get("cwd") or os.getcwd())
+    is_tool = event in TOOL_EVENTS
+    tool = payload["tool_name"] if is_tool else event
+    target = target_of(tool, payload.get("tool_input") or {}) if is_tool else None
+    if event == "Interrupt":
+        error = payload.get("reason")
+    elif event == "PostToolUseFailure":
+        error = payload.get("error") or ""
+    else:
+        error = None
+    exit_code = exit_of(event, error)
+    duration = payload.get("duration_ms")
+    target_hash = None
+    retry_count = 0
+    if target is not None:
+        target_hash = hashlib.sha256(redact(target).encode()).hexdigest()
+        failed = exit_code not in (0, None)
+        retry_count = count_retries(logdir, session_id, f"{tool}\0{target_hash}", failed)
+    repeat = retry_count >= 2
+    shown = None if target is None else clean(target, TARGET_MAX)
+    line = {
+        "ts": now(),
+        "session_id": session_id,
+        "event": event,
+        "tool": tool,
+        "target": shown,
+        "target_hash": target_hash,
+        "duration_ms": int(duration) if isinstance(duration, (int, float)) else None,
+        "exit": exit_code,
+        "error": None if error is None else clean(str(error), ERROR_MAX),
+        "retry_count": retry_count,
+        "repeat": repeat,
+    }
+    os.makedirs(logdir, exist_ok=True)
+    with open(os.path.join(logdir, "telemetry.jsonl"), "a") as f:
+        f.write(json.dumps(line) + "\n")
+    if repeat and is_tool:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": event,
+                "additionalContext": f"harness: 3rd try of the same {tool} after 2 failures: "
+                f"{shown}. Step back and change approach, or log a papercut.",
+            }
+        }
+    return None
+
+
+def log_error(payload):
+    last = traceback.format_exc().strip().splitlines()[-1]
+    event = payload.get("hook_event_name") if isinstance(payload, dict) else None
+    cwd = payload.get("cwd") if isinstance(payload, dict) else None
+    logdir = log_dir(cwd or os.getcwd())
+    os.makedirs(logdir, exist_ok=True)
+    with open(os.path.join(logdir, "harness-errors.jsonl"), "a") as f:
+        f.write(json.dumps({"ts": now(), "event": event, "error": clean(last, ERROR_MAX)}) + "\n")
+
+
+def main():
+    payload = None
+    try:
+        payload = json.load(sys.stdin)
+        out = record(payload)
+        if out:
+            print(json.dumps(out))
+    except Exception:
+        try:
+            log_error(payload)
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()

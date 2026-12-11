@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Read-only report of friction that repeats across Claude Code sessions.
+
+Sources: telemetry.jsonl and papercuts.jsonl in the log dir ($HARNESS_LOG_DIR, else
+~/.claude/friction/<repo>/), failed CI runs (gh), and with --transcripts [DAYS] the failed tool
+calls in past ~/.claude/projects transcripts. Prints a report; writes nothing, files no issues.
+"""
+import argparse
+import concurrent.futures
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+FILE_TOOLS = ("Read", "Edit", "Write", "NotebookEdit")
+TITLE_MAX = 100
+TARGET_MAX = 120
+LINES_MAX = 150
+DOC_GLOBS = ("CLAUDE.md", "AGENTS.md", ".claude/skills/**/SKILL.md")
+
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+SECRETS = [
+    (re.compile(r"-----BEGIN [A-Z ]+-----.*?(?:-----END [A-Z ]+-----|$)", re.S), "[redacted]"),
+    (re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"), "[redacted]"),
+    (re.compile(r"(?i)(\bBearer\s+)[^\s\"']+"), r"\1[redacted]"),
+    (
+        re.compile(
+            r"(?i)([\w-]*(?:key|token|password|secret)[\w-]*(?:\"\s*:|\s*=)\s*)"
+            r"(\"[^\"]*\"|'[^']*'|[^\s\"',}&]+)"
+        ),
+        r"\1[redacted]",
+    ),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{10,}"), "[redacted]"),
+    (re.compile(r"\b(?:gh[po]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})"), "[redacted]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[redacted]"),
+]
+CARET_ANSI = re.compile(r"\^\[\[[0-9;]*m")
+QUOTED = re.compile(r"\"[^\"]*\"|(?<!\w)'[^']*'(?!\w)|`[^`]*`")
+HEX = re.compile(r"\btoolu_\w+|\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b")
+WRAPPER = re.compile(r"</?(?:tool_use_error|error)>")
+PREFIX = re.compile(r"^(?:\(eval\)|zsh):\d+:\s*")
+FAIL_TEST = re.compile(r"=== FAIL: \S+ (\S+)")
+FAIL_MAKE = re.compile(r"make(?:\[\d+\])?: \*\*\* \[(?:[^\]:]+:\d+: )?([\w.-]+)\]")
+HOOK_FEEDBACK = re.compile(r"(?:(\w+)\S* )?hook feedback:\s*")
+STOP = {"this", "that", "with", "from", "have", "does", "when", "error", "failed", "exit", "code"}
+
+
+def redact(text):
+    text = ANSI.sub("", text)
+    for pattern, repl in SECRETS:
+        text = pattern.sub(repl, text)
+    return text
+
+
+def mentions_reef(text):
+    return re.search(r"(?<!\w)\.reef(?![\w-])", text) is not None
+
+
+def clean(text, limit):
+    return "[reef]" if mentions_reef(text) else redact(text)[:limit]
+
+
+def private(text):
+    return text == "[reef]" or mentions_reef(text)
+
+
+def log_dir(cwd):
+    if os.environ.get("HARNESS_LOG_DIR"):
+        return os.environ["HARNESS_LOG_DIR"]
+    return os.path.join(os.path.expanduser("~"), ".claude", "friction", repo_root(cwd)[1])
+
+
+def repo_root(cwd):
+    name = os.path.basename(os.path.abspath(cwd))
+    root = os.path.abspath(cwd)
+    try:
+        common = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        ).stdout.strip()
+        if common:
+            root = os.path.dirname(common)
+            name = os.path.basename(root)
+    except Exception:
+        pass
+    return root, name
+
+
+def target_of(tool, tool_input):
+    if tool == "Bash":
+        return " ".join(str(tool_input.get("command", "")).split())
+    path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if tool in FILE_TOOLS and path:
+        return str(path)
+    return json.dumps(tool_input, sort_keys=True, separators=(",", ":"))
+
+
+def first_line(text):
+    for line in text.splitlines():
+        line = PREFIX.sub("", WRAPPER.sub("", line)).strip()
+        if line and not re.fullmatch(r"Exit code \d+", line):
+            return line
+    return "(no output)"
+
+
+def normalise(text):
+    text = QUOTED.sub("<str>", redact(text))
+    words = []
+    for w in text.split():
+        if "*" in w:
+            w = "<glob>"
+        elif "/" in w:
+            w = w.rstrip("/").rsplit("/", 1)[-1]
+        words.append(w)
+    text = HEX.sub("<id>", " ".join(words))
+    return re.sub(r"\d+", "N", text)[:TITLE_MAX]
+
+
+class Report:
+    def __init__(self):
+        self.clusters = {}
+        self.notes = []
+        self.hidden = 0
+
+    def add(self, key, title, kind, terms, source, session, ts, cite, example=None):
+        c = self.clusters.setdefault(
+            key,
+            {"title": title, "kind": kind, "terms": terms, "sources": set(), "sessions": {}, "count": 0, "examples": []},
+        )
+        cite = clean(cite, 300)
+        c["sources"].add(source)
+        c["count"] += 1
+        if session not in c["sessions"] or ts > c["sessions"][session][0]:
+            c["sessions"][session] = (ts, cite)
+        if example is not None:
+            if private(example):
+                self.hidden += 1
+            elif example not in c["examples"]:
+                c["examples"].append(example)
+
+    def failure(self, source, session, ts, tool, error, target, cite):
+        line = clean(first_line(error[:4000]), 300)
+        if private(line):
+            self.hidden += 1
+            return
+        norm = normalise(line)
+        kind = ("file" if tool in FILE_TOOLS else "bash" if tool == "Bash"
+                else "hook" if tool.startswith("hook") else "tool")
+        self.add(("fail", tool, norm), f"{tool}: {norm}", kind, norm, source, session, ts, cite,
+                 None if target is None else clean(target, TARGET_MAX))
+
+
+def read_jsonl(path):
+    with open(path, errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            try:
+                yield n, json.loads(line)
+            except ValueError:
+                continue
+
+
+def telemetry(report, logdir):
+    path = os.path.join(logdir, "telemetry.jsonl")
+    if not os.path.exists(path):
+        report.notes.append(f"triage: telemetry: none at {path}")
+        return set()
+    sessions = set()
+    for n, line in read_jsonl(path):
+        sessions.add(line.get("session_id"))
+        if line.get("exit") not in (0, None):
+            report.failure("telemetry", line["session_id"], line["ts"], line["tool"],
+                           line.get("error") or "", line.get("target"), f"{path}:{n}")
+    return sessions
+
+
+def papercuts(report, logdir):
+    path = os.path.join(logdir, "papercuts.jsonl")
+    if not os.path.exists(path):
+        report.notes.append(f"triage: papercuts: none at {path}")
+        return
+    for n, line in read_jsonl(path):
+        fields = {k: clean(str(line.get(k, "")), 300) for k in ("skill_or_area", "tried", "got")}
+        if any(private(v) for v in fields.values()):
+            report.hidden += 1
+            continue
+        area, tried = fields["skill_or_area"], normalise(fields["tried"])
+        report.add(("paper", area, tried), f"papercut: {area}: {tried}", "papercut", f"{area} {tried}",
+                   "papercuts", line["session_id"], line["ts"], f"{path}:{n}", fields["got"][:TARGET_MAX])
+
+
+def transcript_dirs(root):
+    slug = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(root))
+    base = os.path.join(os.path.expanduser("~"), ".claude", "projects")
+    if not os.path.isdir(base):
+        return []
+    return [os.path.join(base, d) for d in sorted(os.listdir(base)) if d == slug or d.startswith(slug + "--")]
+
+
+def text_of(content):
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
+    return content if isinstance(content, str) else ""
+
+
+def blocks_of(rec):
+    content = (rec.get("message") or {}).get("content")
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def transcripts(report, root, days, skip):
+    dirs = transcript_dirs(root)
+    if not dirs:
+        report.notes.append("triage: transcripts: none found for this repo")
+        return
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    cutoff = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    seen = set()
+    for d in dirs:
+        for dirpath, _, names in os.walk(d):
+            for name in sorted(names):
+                path = os.path.join(dirpath, name)
+                if name.endswith(".jsonl") and os.path.getmtime(path) >= since.timestamp():
+                    transcript(report, path, cutoff, skip, seen)
+
+
+def transcript(report, path, cutoff, skip, seen):
+    with open(path, errors="replace") as f:
+        lines = f.readlines()
+    home = os.path.expanduser("~")
+    shown = "~" + path[len(home):] if path.startswith(home) else path
+    failed = {}
+    for n, line in enumerate(lines, 1):
+        hook = '"hookText":true' in line
+        if not hook and ("tool_use" not in line or '"is_error":true' not in line):
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        sid, ts = rec.get("sessionId"), rec.get("timestamp", "")
+        if not sid or sid in skip or ts < cutoff:
+            continue
+        if hook:
+            text = text_of((rec.get("message") or {}).get("content"))
+            m = HOOK_FEEDBACK.match(text)
+            if m and (sid, rec.get("uuid")) not in seen:
+                seen.add((sid, rec.get("uuid")))
+                report.failure("transcripts", sid, ts, f"hook:{m.group(1)}" if m.group(1) else "hook",
+                               text[m.end():], None, f"{shown}:{n}")
+            continue
+        for b in blocks_of(rec):
+            key = (sid, b.get("tool_use_id"))
+            if b.get("type") == "tool_result" and b.get("is_error") and key not in seen:
+                seen.add(key)
+                failed[b["tool_use_id"]] = (n, ts, sid, text_of(b.get("content")))
+    if not failed:
+        return
+    uses = {}
+    for line in lines:
+        if '"type":"tool_use"' in line and any(i in line for i in failed):
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            for b in blocks_of(rec):
+                if b.get("type") == "tool_use" and b.get("id") in failed:
+                    uses[b["id"]] = (b.get("name", "unknown"), target_of(b.get("name"), b.get("input") or {}))
+    for tid, (n, ts, sid, text) in failed.items():
+        tool, target = uses.get(tid, ("unknown", None))
+        report.failure("transcripts", sid, ts, tool, text, target, f"{shown}:{n}")
+
+
+def ci_signatures(run_id):
+    p = subprocess.run(["gh", "run", "view", str(run_id), "--log-failed"], capture_output=True,
+                       text=True, timeout=120)
+    log = CARET_ANSI.sub("", ANSI.sub("", p.stdout))
+    tests = sorted({m.group(1).split("/")[0] for m in FAIL_TEST.finditer(log)})
+    if tests:
+        return tests
+    m = FAIL_MAKE.search(log)
+    return [f"make {m.group(1)}"] if m else []
+
+
+def ci(report, root, limit):
+    try:
+        p = subprocess.run(
+            ["gh", "run", "list", "--status", "failure", "--limit", str(limit), "--json",
+             "databaseId,headBranch,createdAt,url"],
+            capture_output=True, text=True, timeout=60, cwd=root,
+        )
+        if p.returncode:
+            raise RuntimeError(first_line(p.stderr))
+        runs = json.loads(p.stdout)
+        with concurrent.futures.ThreadPoolExecutor(5) as pool:
+            sigs = list(pool.map(lambda r: ci_signatures(r["databaseId"]), runs))
+    except Exception as e:
+        report.notes.append(f"triage: CI skipped: {clean(str(e), 200)}")
+        return
+    for run, names in zip(runs, sigs):
+        for name in names:
+            report.add(("ci", name), f"CI: {name}", "ci", name, "ci", run["databaseId"],
+                       run["createdAt"], run["url"], run["headBranch"])
+
+
+def prose(root):
+    files = [os.path.join(os.path.expanduser("~"), ".claude", "CLAUDE.md")]
+    for pattern in DOC_GLOBS:
+        files += sorted(glob.glob(os.path.join(root, pattern), recursive=True))
+    home = os.path.expanduser("~")
+    out = []
+    for path in files:
+        if not os.path.isfile(path):
+            continue
+        label = "~" + path[len(home):] if path.startswith(home) else os.path.relpath(path, root)
+        fenced = False
+        with open(path, errors="replace") as f:
+            for n, line in enumerate(f, 1):
+                text = line.strip()
+                if text.startswith("```"):
+                    fenced = not fenced
+                elif not fenced and len(text) > 15 and not text.startswith("#"):
+                    out.append((f"{label}:{n}", text))
+    return out
+
+
+def terms_of(text):
+    words = re.findall(r"[a-z]{4,}", re.sub(r"<\w+>", " ", text.lower()))
+    return sorted({w for w in words if w not in STOP})
+
+
+def action(c, sessions):
+    if sessions == 1:
+        return "fix in place", None
+    if sessions == 2:
+        return "add a 1-line note in CLAUDE.md", None
+    if c["kind"] == "hook":
+        return "already a check: fix what it reports, or scope it to this session's changes", "hook"
+    kind = {"bash": "PreToolUse hook rejecting it with a fix hint", "tool": "PreToolUse hook rejecting it with a fix hint",
+            "file": "lint or ast-grep", "papercut": "lint or ast-grep", "ci": "fix or quarantine"}[c["kind"]]
+    return f"make it a check: {kind}", kind
+
+
+def hint_of(c, sessions):
+    ex = min(c["examples"], key=len) if c["examples"] else c["title"]
+    if c["kind"] == "ci":
+        return f"fix {c['terms']} or quarantine it: it failed in {sessions} runs"
+    if c["kind"] == "hook":
+        return f"it fired in {sessions} sessions; the cites hold the full feedback"
+    if c["kind"] in ("file", "papercut"):
+        return f'flag "{ex}" in a lint or ast-grep rule; message: {c["title"]}'
+    return f'reject calls like "{ex}" and say: {c["title"]}'
+
+
+def render(report, docs):
+    out = []
+    for c in report.clusters.values():
+        sessions = len(c["sessions"])
+        act, check = action(c, sessions)
+        recent = sorted(c["sessions"].values(), reverse=True)[:3]
+        item = {
+            "sessions": sessions,
+            "sources": sorted(c["sources"]),
+            "title": c["title"],
+            "failures": c["count"],
+            "cite": [cite for _, cite in recent],
+            "e.g.": sorted(c["examples"], key=len)[:2],
+            "action": act,
+            "hint": hint_of(c, sessions) if check else None,
+            "delete": [],
+        }
+        terms = terms_of(c["terms"])
+        if check and terms:
+            need = min(len(terms), max(2, round(len(terms) * 0.6)))
+            hits = [f"{where}: {text}" for where, text in docs
+                    if sum(bool(re.search(r"\b" + t, text.lower())) for t in terms) >= need]
+            for hit in hits:
+                if private(clean(hit, 300)):
+                    report.hidden += 1
+                elif len(item["delete"]) < 5:
+                    item["delete"].append(clean(hit, 300))
+        out.append(item)
+    out.sort(key=lambda i: (-i["sessions"], -i["failures"], i["title"]))
+    return out
+
+
+def lines_of(item):
+    head = f"{item['sessions']} session(s) [{', '.join(item['sources'])}] {item['title']} ({item['failures']} failures)"
+    lines = [head] + [f"  cite: {c}" for c in item["cite"]] + [f"  e.g.: {e}" for e in item["e.g."]]
+    lines.append(f"  action: {item['action']}")
+    if item["hint"]:
+        lines.append(f"  hint: {item['hint']}")
+    return lines + [f"  delete: {d}" for d in item["delete"]]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--transcripts", nargs="?", const=14, type=int, metavar="DAYS")
+    ap.add_argument("--no-ci", action="store_true")
+    ap.add_argument("--ci-runs", type=int, default=10, metavar="N")
+    ap.add_argument("--all", action="store_true", help=f"print every cluster, not ~{LINES_MAX} lines")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+
+    root = repo_root(os.getcwd())[0]
+    logdir = log_dir(os.getcwd())
+    report = Report()
+    in_telemetry = telemetry(report, logdir)
+    papercuts(report, logdir)
+    if not args.no_ci:
+        ci(report, root, args.ci_runs)
+    if args.transcripts is not None:
+        transcripts(report, root, args.transcripts, in_telemetry)
+
+    items = render(report, prose(root))
+    if args.json:
+        print(json.dumps({"notes": report.notes, "clusters": items}, indent=2))
+        return
+    for note in report.notes:
+        print(note)
+    shown = 0
+    for i, item in enumerate(items):
+        block = lines_of(item)
+        if not args.all and shown + len(block) > LINES_MAX:
+            print(f"... {len(items) - i} more clusters (use --all)")
+            break
+        print("\n".join(block))
+        shown += len(block)
+    if not items:
+        print("triage: no failures found")
+    if report.hidden:
+        print(f"{report.hidden} lines hidden (private path)")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
