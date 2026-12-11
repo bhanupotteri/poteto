@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ts", "session_id", "skill_or_area", "tried", "expected", "got", "workaround"],
+  "properties": {
+    "ts": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?(Z|[+-]\\d\\d:\\d\\d)$"
+    },
+    "session_id": { "type": "string", "pattern": "\\S" },
+    "skill_or_area": { "type": "string", "pattern": "\\S" },
+    "tried": { "type": "string", "pattern": "\\S" },
+    "expected": { "type": "string", "pattern": "\\S" },
+    "got": { "type": "string", "pattern": "\\S" },
+    "workaround": { "type": "string", "pattern": "\\S" }
+  }
+}

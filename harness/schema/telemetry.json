@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ts",
+    "session_id",
+    "event",
+    "tool",
+    "target",
+    "target_hash",
+    "duration_ms",
+    "exit",
+    "error",
+    "retry_count",
+    "repeat"
+  ],
+  "properties": {
+    "ts": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?(Z|[+-]\\d\\d:\\d\\d)$"
+    },
+    "session_id": { "type": "string", "pattern": "\\S" },
+    "event": {
+      "type": "string",
+      "enum": ["PostToolUse", "PostToolUseFailure", "Interrupt", "Stop"]
+    },
+    "tool": { "type": "string", "pattern": "\\S" },
+    "target": { "type": ["string", "null"] },
+    "target_hash": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+    "duration_ms": { "type": ["integer", "null"], "minimum": 0 },
+    "exit": { "type": ["integer", "null"] },
+    "error": { "type": ["string", "null"] },
+    "retry_count": { "type": "integer", "minimum": 0 },
+    "repeat": { "type": "boolean" }
+  }
+}
