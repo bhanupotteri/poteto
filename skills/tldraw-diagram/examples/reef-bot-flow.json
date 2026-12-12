@@ -1,0 +1,303 @@
+{
+ "title": "Reef Bot — whole flow",
+ "subtitle": "How one event becomes a bot run, and what the run may do. Source: docs/design.md",
+ "nodes": [
+  {
+   "id": "owner",
+   "col": 0,
+   "row": 0,
+   "kind": "person",
+   "text": "Owner\nTauri app + React UI"
+  },
+  {
+   "id": "reefd",
+   "col": 1,
+   "row": 0,
+   "text": "reefd (Go)\nall logic and state"
+  },
+  {
+   "id": "eng",
+   "col": 2,
+   "row": 0,
+   "kind": "runtime",
+   "text": "engine (Bun)\none per run or job"
+  },
+  {
+   "id": "claude",
+   "col": 3,
+   "row": 0,
+   "kind": "runtime",
+   "text": "claude\nAgent SDK query()"
+  },
+  {
+   "id": "home",
+   "col": 1,
+   "row": 1,
+   "kind": "store",
+   "text": "~/.reef\nreef.db, memory/, bots/,\nwork/, jobs/, logs/"
+  },
+  {
+   "id": "t_chat",
+   "col": 0,
+   "row": 3,
+   "kind": "start",
+   "text": "Owner sends a\nchat message"
+  },
+  {
+   "id": "t_timer",
+   "col": 0,
+   "row": 4,
+   "kind": "start",
+   "text": "Routine timer fires"
+  },
+  {
+   "id": "t_fu",
+   "col": 0,
+   "row": 5,
+   "kind": "start",
+   "text": "Follow-up is due"
+  },
+  {
+   "id": "t_job",
+   "col": 0,
+   "row": 8,
+   "kind": "start",
+   "text": "Job finishes"
+  },
+  {
+   "id": "event",
+   "col": 1,
+   "row": 4,
+   "kind": "store",
+   "text": "Event stored\nin reef.db"
+  },
+  {
+   "id": "slot",
+   "col": 2,
+   "row": 4,
+   "text": "Wait for engine slot,\nclaim run"
+  },
+  {
+   "id": "sess",
+   "col": 3,
+   "row": 4,
+   "kind": "decision",
+   "text": "Resume\nsession?"
+  },
+  {
+   "id": "sessnote",
+   "col": 3,
+   "row": 3,
+   "kind": "note",
+   "text": "Resume if < 60 min, same day,\nsame prompt, not grown.\nElse new: last 5–10 exchanges.",
+   "w": 330
+  },
+  {
+   "id": "run",
+   "col": 4,
+   "row": 4,
+   "kind": "runtime",
+   "text": "Engine runs claude\nwith the bot's tools"
+  },
+  {
+   "id": "fail",
+   "col": 5,
+   "row": 3,
+   "kind": "note",
+   "text": "Rate limit or server error:\nwait, run again.\nLimit 10 min chat, 30 timer.",
+   "w": 330
+  },
+  {
+   "id": "end",
+   "col": 5,
+   "row": 4,
+   "text": "Run ends:\ncommit, bookmarks move"
+  },
+  {
+   "id": "brief",
+   "col": 6,
+   "row": 4,
+   "kind": "person",
+   "text": "Owner sees\nreply or brief"
+  },
+  {
+   "id": "gate",
+   "col": 4,
+   "row": 5,
+   "kind": "guard",
+   "text": "reefd gate\ncanUseTool + hooks"
+  },
+  {
+   "id": "read",
+   "col": 3,
+   "row": 6,
+   "kind": "external",
+   "text": "Slack, GitHub, web search\n(read-only)"
+  },
+  {
+   "id": "card",
+   "col": 4,
+   "row": 6,
+   "kind": "approval",
+   "text": "Card: send, me.md,\nroutine change"
+  },
+  {
+   "id": "cardact",
+   "col": 4,
+   "row": 7,
+   "text": "Action runs\n(e.g. one Slack send)"
+  },
+  {
+   "id": "job",
+   "col": 5,
+   "row": 6,
+   "text": "Job: code, explore,\nresearch (own engine)"
+  },
+  {
+   "id": "jobpr",
+   "col": 5,
+   "row": 8,
+   "text": "Verifier runs checks,\npush sha, draft PR"
+  },
+  {
+   "id": "mem",
+   "col": 6,
+   "row": 6,
+   "kind": "store",
+   "text": "memory/ files,\nbot's artifacts/"
+  }
+ ],
+ "edges": [
+  {
+   "from": "owner",
+   "to": "reefd",
+   "label": "HTTP + SSE"
+  },
+  {
+   "from": "reefd",
+   "to": "eng",
+   "label": "starts"
+  },
+  {
+   "from": "eng",
+   "to": "claude",
+   "label": "query()"
+  },
+  {
+   "from": "reefd",
+   "to": "home",
+   "label": "only writer"
+  },
+  {
+   "from": "t_chat",
+   "to": "event"
+  },
+  {
+   "from": "t_timer",
+   "to": "event"
+  },
+  {
+   "from": "t_fu",
+   "to": "event"
+  },
+  {
+   "from": "t_job",
+   "to": "event"
+  },
+  {
+   "from": "event",
+   "to": "slot",
+   "label": "wake bot"
+  },
+  {
+   "from": "slot",
+   "to": "sess"
+  },
+  {
+   "from": "sess",
+   "to": "run",
+   "label": "yes / new"
+  },
+  {
+   "from": "run",
+   "to": "end",
+   "label": "done"
+  },
+  {
+   "from": "end",
+   "to": "brief",
+   "label": "posts"
+  },
+  {
+   "from": "run",
+   "to": "fail",
+   "label": "fails",
+   "line": "async"
+  },
+  {
+   "from": "run",
+   "to": "gate",
+   "label": "each tool call"
+  },
+  {
+   "from": "gate",
+   "to": "read",
+   "label": "allow"
+  },
+  {
+   "from": "gate",
+   "to": "card",
+   "label": "needs owner"
+  },
+  {
+   "from": "gate",
+   "to": "job",
+   "label": "delegate"
+  },
+  {
+   "from": "gate",
+   "to": "mem",
+   "label": "allow"
+  },
+  {
+   "from": "card",
+   "to": "cardact",
+   "label": "owner clicks"
+  },
+  {
+   "from": "job",
+   "to": "jobpr",
+   "label": "code job"
+  },
+  {
+   "from": "jobpr",
+   "to": "t_job",
+   "label": "wakes bot",
+   "line": "async"
+  }
+ ],
+ "groups": [
+  {
+   "name": "Architecture",
+   "members": [
+    "owner",
+    "reefd",
+    "eng",
+    "claude",
+    "home"
+   ]
+  },
+  {
+   "name": "Every tool call passes the gate",
+   "members": [
+    "gate",
+    "read",
+    "card",
+    "cardact",
+    "job",
+    "jobpr",
+    "mem"
+   ]
+  }
+ ]
+}
