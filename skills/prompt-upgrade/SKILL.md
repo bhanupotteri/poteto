@@ -1,6 +1,6 @@
 ---
 name: prompt-upgrade
-description: Rewrite a casual engineering request into a strict, verifiable prompt (Build/Fix or Audit/Review), show it, and run it here on approval. For a paste-ready prompt to hand to another agent, use opus-prompt.
+description: Rewrite a casual engineering request into a sharp, verifiable prompt (Build/Fix or Audit/Review), show it, and run it here on approval. For a paste-ready prompt to hand to another agent, use opus-prompt.
 argument-hint: "[rough task or audit request]"
 disable-model-invocation: true
 disallowed-tools:
@@ -13,43 +13,36 @@ disallowed-tools:
   - Glob
 ---
 
-Rewrite this request into a strict, verifiable engineering prompt: **$ARGUMENTS**
-If it is empty, say "Run /prompt-upgrade <request>" and stop.
+Rewrite this request into a sharp, verifiable engineering prompt: **$ARGUMENTS**
+If empty, reply `Run /prompt-upgrade <request>` and stop.
 
-This turn only rewrites. Start no run, pick no playbook, change nothing. Read a file only if the
-request names it.
+This turn only rewrites. Make no edits, run no commands, and spawn no subagents. Read a file only if the request explicitly names it.
 
-## Mode
+## 1. Size to the ask (strict)
 
-- **Build/Fix**: the request asks for a change.
-- **Audit/Review**: the request asks for findings.
-- Both ("review and fix X"): Audit first, ending at the approval gate; the fix is a later prompt.
+Match prompt weight to task size—never pad a small ask with boilerplate:
+- **Small ask** (1–2 files, quick fix, targeted check): **4–8 lines max.** One tight paragraph or 3–4 bullets. No headers.
+- **Large ask** (multi-file change, refactor, full audit): **10–20 lines max.** Compact bullets only.
 
-## Rules
+## 2. Mode
 
-1. **Keep the ask.** Keep every constraint the user gave. Add no requirement they did not imply.
-2. **No invented specifics.** Name only paths, commands and tests found in the request or a named
-   file. Anything else becomes an instruction to find it and print it before relying on it.
-3. **Upgrade vocabulary.** Replace vague phrasing with precise engineering terms (systems, compilers,
-   SRE, testing/evals) that remove ambiguity. At most 3 new terms.
-4. **Block the shortcuts.** Name the 2–3 easiest ways to fake done on this task (skip, retry or
-   weaken a test; edit the test instead of the code; claim without running; "probably" findings) and
-   forbid each one.
+- **Build/Fix:** asks for a change. Require one concrete before/after check (test, build, or repro command) with raw output.
+- **Audit/Review:** asks for findings. Read-only until approved; every finding needs `file:line` + concrete evidence (command output or minimal repro). Drop nitpicks.
+- **Both ("review and fix X"):** Audit first; stop at approval before fixing.
 
-## Mode constraints
+## 3. Rules
 
-- **Build/Fix:** a check that fails before the change and passes after (test, type check or
-  command), with raw output, not a summary. A scope lock: the files or area that may change, and
-  what must not.
-- **Audit/Review:** read-only until the user approves fixes. Send the search to a read-only `Explore`
-  subagent so its noise stays out of the main context. Every finding has `file:line` plus a command
-  output or a one-line change that shows it; drop nitpicks. Each fix it recommends is a test, lint or
-  script that fails today, not a new rule in a doc.
+1. **Upgrade concepts, don't paraphrase.** Do NOT do lazy synonym swaps ("fix" → "resolve", "check" → "verify"). Replace vague descriptions with exact engineering concepts that constrain the implementation (up to 3 terms). Examples of real upgrades:
+   - "don't run twice / safe to retry" → **idempotent**
+   - "handle bad data at the start" → **fail-fast boundary validation**
+   - "slow under load" → **hot-path allocations / lock contention / p95 latency**
+   - "don't break callers" → **preserve backward compatibility / contract**
+   - "silent failure" → **swallowed error / explicit error propagation**
+2. **No invented specifics.** Only name paths, symbols, or commands present in the request or a named file. For anything unknown, tell the agent to locate it first.
+3. **Keep it tight.** Include only constraints that actually change how the agent executes. Skip generic "don't cheat" lectures—requiring raw command output already enforces honesty.
 
 ## Output
 
-1. The rewritten prompt in one fenced block, at most 25 lines. No preamble, no checklist the
-   user did not ask for.
-2. `Terms added:` one line per term from rule 3, as `Term: plain meaning (why it helps here)`. Omit
-   if none.
-3. `Run this?` and stop. On yes, run the prompt as written.
+1. The rewritten prompt in one fenced block. No preamble.
+2. `Terms:` one line per upgraded concept from Rule 1 (`Term — what it enforces here`). Omit if none were genuinely needed.
+3. `Run this?` and stop. On yes, execute the fenced prompt as written.
