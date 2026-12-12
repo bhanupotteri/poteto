@@ -1,0 +1,43 @@
+{
+ "title": "Shop checkout — order and payment flow",
+ "subtitle": "Sample spec: what happens between Pay and the receipt. Uses every node kind.",
+ "nodes": [
+  {"id": "customer", "col": 0, "row": 0, "kind": "person", "text": "Customer\n(browser)"},
+  {"id": "web", "col": 1, "row": 0, "text": "Web app\nReact"},
+  {"id": "api", "col": 2, "row": 0, "text": "Orders API\nGo"},
+  {"id": "db", "col": 2, "row": 1, "kind": "store", "text": "Orders DB\nPostgres"},
+  {"id": "psp", "col": 3, "row": 0, "kind": "external", "text": "Payment provider"},
+
+  {"id": "pay", "col": 0, "row": 2, "kind": "start", "text": "Customer\nclicks Pay"},
+  {"id": "create", "col": 1, "row": 2, "text": "Create order\n(status: pending)"},
+  {"id": "fraud", "col": 2, "row": 2, "kind": "guard", "text": "Fraud check"},
+  {"id": "risk", "col": 3, "row": 2, "kind": "decision", "text": "Risk low?"},
+  {"id": "charge", "col": 4, "row": 2, "kind": "external", "text": "Provider\ncharges card"},
+  {"id": "confirm", "col": 5, "row": 2, "text": "Order confirmed"},
+  {"id": "receipt", "col": 6, "row": 2, "kind": "start", "text": "Customer sees\nreceipt"},
+  {"id": "review", "col": 3, "row": 3, "kind": "approval", "text": "Manual review\nby ops"},
+  {"id": "retry", "col": 4, "row": 3, "kind": "note", "text": "Provider timeout:\nretry 3 times, then fail"},
+  {"id": "mail", "col": 5, "row": 3, "kind": "runtime", "text": "Email worker\nsends receipt"},
+  {"id": "cancel", "col": 3, "row": 4, "kind": "start", "text": "Order cancelled"}
+ ],
+ "edges": [
+  {"from": "customer", "to": "web", "label": "HTTPS"},
+  {"from": "web", "to": "api", "label": "REST"},
+  {"from": "api", "to": "db", "label": "SQL"},
+  {"from": "api", "to": "psp", "label": "charge API"},
+  {"from": "pay", "to": "create"},
+  {"from": "create", "to": "fraud"},
+  {"from": "fraud", "to": "risk", "label": "score"},
+  {"from": "risk", "to": "charge", "label": "yes"},
+  {"from": "risk", "to": "review", "label": "no"},
+  {"from": "review", "to": "charge", "label": "approve"},
+  {"from": "review", "to": "cancel", "label": "reject"},
+  {"from": "charge", "to": "confirm", "label": "paid"},
+  {"from": "confirm", "to": "receipt"},
+  {"from": "confirm", "to": "mail", "label": "queue email", "line": "async"}
+ ],
+ "groups": [
+  {"name": "System", "members": ["customer", "web", "api", "db", "psp"]},
+  {"name": "Payment", "members": ["fraud", "risk", "charge", "review", "retry", "cancel"]}
+ ]
+}

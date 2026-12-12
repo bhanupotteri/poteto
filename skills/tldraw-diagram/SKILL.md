@@ -6,7 +6,7 @@ description: Draw an engineering diagram (architecture, workflow/flowchart, sequ
 # tldraw diagram
 
 Files in `${CLAUDE_PLUGIN_ROOT}/skills/tldraw-diagram/`: `scripts/draw.js` (`drawDiagram(spec)`),
-`scripts/check.js` (`checkDiagram()` → list of problems), `examples/reef-bot-flow.json` (a full
+`scripts/check.js` (`checkDiagram()` → list of problems), `examples/checkout-flow.json` (a full
 spec). Tested on tldraw.com, tldraw v5.
 
 ## Steps
@@ -27,11 +27,11 @@ spec). Tested on tldraw.com, tldraw v5.
 ## Spec
 
 ```json
-{ "title": "Reef Bot — whole flow", "subtitle": "what it shows. Source: docs/design.md",
+{ "title": "Shop checkout — order and payment flow", "subtitle": "what it shows, and its source",
   "grid": { "w": 260, "h": 120, "gapX": 120, "gapY": 110 },
-  "nodes":  [{ "id": "run", "col": 4, "row": 4, "kind": "runtime", "text": "Engine runs claude", "w": 330 }],
-  "edges":  [{ "from": "run", "to": "end", "label": "done", "line": "async" }],
-  "groups": [{ "name": "Architecture", "members": ["owner", "reefd"] }] }
+  "nodes":  [{ "id": "mail", "col": 5, "row": 3, "kind": "runtime", "text": "Email worker\nsends receipt", "w": 300 }],
+  "edges":  [{ "from": "confirm", "to": "mail", "label": "queue email", "line": "async" }],
+  "groups": [{ "name": "Payment", "members": ["fraud", "risk", "charge"] }] }
 ```
 
 - `kind` sets shape, colour, fill and dash together: person, start, process (default), runtime,
@@ -61,9 +61,10 @@ Layout
   weight; grouping comes from being close or inside a frame. [NN/g proximity](https://www.nngroup.com/articles/gestalt-proximity/)
 - Groups only for real boundaries (a process, a trust boundary, "everything the gate checks").
   Too many borders add clutter. [NN/g common region](https://www.nngroup.com/articles/common-region/)
-- No back edge across the canvas. Put a return target in the same row or column as its source
-  (Reef: "Job finishes" sits in the same row as "draft PR"). Otherwise end the edge in a
-  labelled note.
+- No arrow skips over a box. Connect neighbours only: put a return target in the same row or
+  column as its source, and stack a second callee below the caller (checkout: "Orders DB" sits
+  under "Orders API", so "charge API" reaches the provider without crossing it). Otherwise end
+  the edge in a labelled note.
 
 Encoding
 - Shape carries meaning: diamond = decision, oval = start/end, ellipse = person, hexagon = gate,
@@ -131,8 +132,10 @@ To test the check itself: `const m = editor.markHistoryStoppingPoint()`, plant a
 
 ## Anti-patterns (each one happened here)
 
-- A long curved return arrow across the canvas. The first Reef diagram had two, and each
-  crossed three boxes.
+- A long curved return arrow across the canvas. An early diagram had two, and each crossed
+  three boxes.
+- An arrow that skips a column. The checkout example's first draft ran "charge API" through
+  "Orders DB"; a bend of -60 was not enough to clear it.
 - A legend box too small for its label (overflowed by 20px).
 - A frame's name hidden under the legend row, and at 24% zoom running into an arrow label.
 - Drawing in a browser that isn't signed in. The board was lost to the user.
