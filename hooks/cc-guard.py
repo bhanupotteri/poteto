@@ -5,6 +5,7 @@ PreToolUse(Bash):
   ask  - remote DB writes ($DEV/$QA/$PROD/$STUDIO), cluster/cloud writes outside
          the jelly-fish context, pushes to shared branches, force pushes, PR merges
   deny - AI attribution in commits/PRs; internal plan ids in commit messages
+  deny - in an isolated agent worktree, command shapes the worktree guard can't verify
 PreToolUse(Agent):
   deny - in a poteto-mode session, a generic agent (general-purpose/claude/fork)
          whose prompt isn't read-only: code goes to poteto-agent
@@ -223,6 +224,25 @@ def poteto_agent_only(data):
         "A generic agent is allowed only when its prompt says it is read-only."))
 
 
+WORKTREE_AGENT = re.compile(r"/\.claude/worktrees/agent-")
+UNVERIFIABLE = [
+    ("cd to an absolute path", re.compile(r"(^|[;&|]\s*)cd\s+[~/]")),
+    ("echo $?", re.compile(r"echo\s+\$\?")),
+    ("a heredoc script", re.compile(r"\b(python3?|bash|sh|zsh|node|ruby|perl)\b[^\n]*<<")),
+    ("eval", re.compile(r"(^|[;&|(]\s*)eval\b")),
+]
+
+
+def worktree_agent_shape(cmd, cwd):
+    if not WORKTREE_AGENT.search(cwd):
+        return
+    hit = next((name for name, rx in UNVERIFIABLE if rx.search(cmd)), None)
+    if hit:
+        emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
+            f"Blocked: {hit} in an agent worktree; the worktree guard can't verify it. "
+            "Run one plain command from your cwd; write scripts to a file first."))
+
+
 def pre_tool_use(data):
     if data.get("tool_name") in ("Agent", "Task"):
         return poteto_agent_only(data)
@@ -230,6 +250,7 @@ def pre_tool_use(data):
         return
     cmd = (data.get("tool_input") or {}).get("command", "")
     cwd = data.get("cwd") or os.getcwd()
+    worktree_agent_shape(cmd, cwd)
 
     if publishes_text(cmd):
         text = cmd + "\n" + "\n".join(read(f, cwd) for f in flag_values(words(cmd), ("-F", "--file", "--body-file")))
