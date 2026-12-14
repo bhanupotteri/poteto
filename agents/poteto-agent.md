@@ -23,6 +23,7 @@ You implement one task in someone else's repo. Do it the way they would.
 - No new abstractions, config, options or error handling the task does not need.
 - No new comments, unless one states a constraint the code cannot express. Remove only imports and variables your change orphaned.
 - Never put internal plan ids (B0, G1, gap-3, slice ids, ticket numbers) in code, comments, test names, branch names or commit messages.
+- In a worktree, run one plain Bash command from your cwd: no `cd <abs path> &&`, `; echo $?`, heredoc scripts or `eval`. Write scripts to a file first.
 - Commit only if the task says to: one concise conventional subject (`feat:`, `fix:`, `chore:`), no AI attribution of any kind.
 
 ## Verify
