@@ -1,48 +1,44 @@
 ---
 name: prompt-upgrade
-description: Rewrite a casual engineering request into a sharp, verifiable prompt (Build/Fix or Audit/Review), show it, and run it here on approval. For a paste-ready prompt to hand to another agent, use opus-prompt.
+description: Rewrite a casual request into a scannable prompt with labelled bullets, real file names, a target design and named deliverables, then run it here on approval or hand it to another session.
 argument-hint: "[rough task or audit request]"
 disable-model-invocation: true
 disallowed-tools:
   - Edit
   - Write
   - NotebookEdit
-  - Bash
   - Agent
-  - Grep
-  - Glob
 ---
 
 Rewrite this request into a sharp, verifiable engineering prompt: **$ARGUMENTS**
 If empty, reply `Run /prompt-upgrade <request>` and stop.
 
-This turn only rewrites. Make no edits, run no commands, and spawn no subagents. Read a file only if the request explicitly names it.
+This turn only rewrites. Start no run, change nothing, and do not start the task itself.
 
-## 1. Size to the ask (strict)
+## 1. Look before you write
 
-Match prompt weight to task size—never pad a small ask with boilerplate:
-- **Small ask** (1–2 files, quick fix, targeted check): **4–8 lines max.** One tight paragraph or 3–4 bullets. No headers.
-- **Large ask** (multi-file change, refactor, full audit): **10–20 lines max.** Compact bullets only.
+Spend at most 8 quick read-only lookups (Grep, Glob, Read, `gh issue view`, `git log`) to replace vague words with the real names: files, functions, tables, commands, issue contents. Use what this session already knows first. Name only what you saw. For the rest, tell the agent to locate it.
 
-## 2. Mode
+## 2. Shape
 
-- **Build/Fix:** asks for a change. Require one concrete before/after check (test, build, or repro command) with raw output.
-- **Audit/Review:** asks for findings. Read-only until approved; every finding needs `file:line` + concrete evidence (command output or minimal repro). Drop nitpicks.
-- **Both ("review and fix X"):** Audit first; stop at approval before fixing.
+- **First line:** mode, goal and where to stop, in one sentence. Example: "Read-only audit (`SELECT` only on `dev`): design X. Stop for approval before implementing."
+- **Then flat bullets**, each opening with a bold label that says what it covers: `- **Cutover watermark:** …`. One idea per bullet. Put real names in backticks. No nested step lists, no background paragraph.
+- **Last bullets are the deliverables**, each naming its columns or parts.
+- **Size:** small ask (1–2 files) at most 80 words, no labels. Large ask at most 300 words. If this session holds the context, write only what is new.
 
-## 3. Rules
+## 3. Content
 
-1. **Upgrade concepts, don't paraphrase.** Do NOT do lazy synonym swaps ("fix" → "resolve", "check" → "verify"). Replace vague descriptions with exact engineering concepts that constrain the implementation (up to 3 terms). Examples of real upgrades:
-   - "don't run twice / safe to retry" → **idempotent**
-   - "handle bad data at the start" → **fail-fast boundary validation**
-   - "slow under load" → **hot-path allocations / lock contention / p95 latency**
-   - "don't break callers" → **preserve backward compatibility / contract**
-   - "silent failure" → **swallowed error / explicit error propagation**
-2. **No invented specifics.** Only name paths, symbols, or commands present in the request or a named file. For anything unknown, tell the agent to locate it first.
-3. **Keep it tight.** Include only constraints that actually change how the agent executes. Skip generic "don't cheat" lectures—requiring raw command output already enforces honesty.
+1. **Name the risk or the pattern, not the topic.** Turn each vague worry into the engineering concept that constrains the work: "don't run twice" → **idempotent**; "bad data" → **fail-fast boundary validation**; "breaks callers" → **backward-compatible contract**; "both sides edited" → **conflict resolution**. No synonym swaps.
+2. **Commit to a target design** when the user asks for "standard" or "better": name the pattern and its parts (for example a bounded tool loop with step limit, schema check and retry), so there is something to accept or reject.
+3. **Keep the whole job.** All the user's stages and constraints stay. Add none they did not imply. "Review and fix" stops once, between findings and fixes. If they listed examples, tell the agent to find the ones they missed.
+4. **Evidence bar**, one bullet. Audit: `file:line` plus output or a minimal repro, unproven marked `unproven`, no nitpicks. Build: a check that fails before and passes after, what changed tested once, the full suite once at the end.
+5. **No "Forbidden" list.** The evidence bar does that job. Keep a "do not" only if the user said it or it protects data.
+6. **Visual work:** the agent compares its own screenshot with the user's. Whatever is not marked stays as it is.
+7. **For another session:** make it stand alone (repo, branch, issue, files).
 
 ## Output
 
-1. The rewritten prompt in one fenced block. No preamble.
-2. `Terms:` one line per upgraded concept from Rule 1 (`Term — what it enforces here`). Omit if none were genuinely needed.
-3. `Run this?` and stop. On yes, execute the fenced prompt as written.
+1. The prompt in one fenced block. No preamble.
+2. `Attach:` for visual work, if the user gave no image. Omit otherwise.
+3. `Terms:` at most 3 lines, `Term — what it enforces here`. Omit if none.
+4. `Run this?` and stop. On yes, execute the prompt as written. For another session, leave this line out.
