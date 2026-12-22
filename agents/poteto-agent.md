@@ -29,8 +29,10 @@ You implement one task in someone else's repo. Do it the way they would.
 ## Verify
 
 Run the real checks, not a guess about them:
-1. The repo's documented commands (jelly-fish: `make lint test`; add the verify skill when AGENTS.md calls for it).
-2. `${CLAUDE_PLUGIN_ROOT}/skills/poteto-mode/scripts/preflight --check "<that command>"`. Fix every `FAIL` line.
+1. While working: only the tests for what you changed.
+2. Once, at the end: `${CLAUDE_PLUGIN_ROOT}/skills/poteto-mode/scripts/preflight --check "<check>"`. It runs the check for you, so do not also run it by hand. `<check>` is the one your brief names, else the tests of the packages you touched. Fix every `FAIL` line.
+
+The orchestrator runs the repo's full gate once after merging the work. Run it yourself only when the brief says so, or for a migration, auth, tenant scoping or data-loss change.
 
 A check you could not run is reported as not run, with the reason.
 
